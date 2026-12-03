@@ -48,16 +48,40 @@ return {
       end)
     end
 
-    -- Surface project-load failures (bad dotnet SDK, NuGet 401s, etc.) as
-    -- vim.notify instead of silently sitting in :LspLog. See
-    -- docs/dotnet-roslyn-troubleshooting.md and `:RoslynDoctor`.
-    local roslyn_diagnostics = require("roslyn_diagnostics")
+    require("roslyn").setup(opts)
+  end,
+  -- The plugin's own plugin/roslyn.lua calls vim.lsp.enable("roslyn") while
+  -- lazy.nvim sources it, which starts the client for the triggering buffer
+  -- BEFORE `config` runs - so any vim.lsp.config("roslyn", ...) done in
+  -- `config` misses the first client. Register overrides here instead.
+  -- (vim.lsp is already loaded at startup, so this costs ~nothing.)
+  init = function()
+    local cmd_env
+    -- `--daemon-mode` (roslyn.nvim's default cmd) takes a .NET named mutex,
+    -- which lives under $XDG_RUNTIME_DIR. On WSL that dir (/run/user/<uid>)
+    -- is sometimes missing - systemd never started user@<uid> for the session
+    -- - and the server dies at startup with "lstat(/run/user/1000) == ENOENT",
+    -- i.e. "Client roslyn quit with exit code 3". Use a private fallback dir.
+    local runtime = vim.env.XDG_RUNTIME_DIR
+    local stat = runtime and runtime ~= "" and vim.uv.fs_stat(runtime)
+    if not (stat and stat.type == "directory") then
+      local fallback = vim.fn.stdpath("state") .. "/roslyn-runtime"
+      vim.fn.mkdir(fallback, "p", tonumber("700", 8))
+      cmd_env = { XDG_RUNTIME_DIR = fallback }
+    end
+
     vim.lsp.config("roslyn", {
+      cmd_env = cmd_env,
       handlers = {
-        ["window/logMessage"] = roslyn_diagnostics.wrap_log_message_handler(vim.lsp.handlers["window/logMessage"]),
+        -- Surface project-load failures (bad dotnet SDK, NuGet 401s, etc.) as
+        -- vim.notify instead of silently sitting in :LspLog. See
+        -- docs/dotnet-roslyn-troubleshooting.md and `:RoslynDoctor`.
+        -- Required lazily so the module isn't loaded on every startup.
+        ["window/logMessage"] = function(...)
+          local default = vim.lsp.handlers["window/logMessage"]
+          return require("roslyn_diagnostics").wrap_log_message_handler(default)(...)
+        end,
       },
     })
-
-    require("roslyn").setup(opts)
   end,
 }
